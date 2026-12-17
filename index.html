@@ -211,6 +211,9 @@ table.list td.r,table.list th.r{text-align:right;font-family:var(--mono);font-va
 table.list td.act{white-space:nowrap;text-align:right}
 table.list td.act .btn{margin-left:4px}
 .empty{padding:26px;color:var(--muted);text-align:center}
+[hidden]{display:none!important}
+.histbar{display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+.histbar input{flex:1;min-width:220px;max-width:520px}
 </style>
 <section class="listview" id="view-proformas" hidden></section>
 <section class="listview" id="view-clientes" hidden></section>
@@ -683,17 +686,35 @@ function table(heads,rows,emptyMsg){
   return h('div',{class:'tablewrap'},[h('table',{class:'list'},[h('thead',null,[h('tr',null,heads.map(function(x){return h('th',{class:x[1]||null,text:x[0]})}))]),h('tbody',null,rows)])]);
 }
 function delBtn(cn,id,msg){var b=h('button',{class:'btn sm danger',text:'Eliminar'});twoStep(b,'¿Eliminar?',function(){remove(cn,id,msg)});return b}
-function renderLists(){
-  $('nProformas').textContent=data.proformas.length;$('nClientes').textContent=data.clientes.length;$('nProductos').textContent=data.productos.length;
-  var ps=data.proformas.slice().sort(function(a,b){return String(b.savedAt||'').localeCompare(String(a.savedAt||''))});
-  var v=$('view-proformas');v.textContent='';
-  v.appendChild(table([['Nº'],['Fecha'],['Cliente'],['PO'],['Total','r'],['']],ps.map(function(p){
-    return h('tr',null,[h('td',{text:(p.number||'')+(p.issuedAt?' ✓':'')}),h('td',{text:fmtDate(p.date,p.dateFmt)}),h('td',{text:p.custName||''}),h('td',{text:p.po||''}),h('td',{class:'r',text:fmtMoney(num(p.total),p.symbol)}),
+var histQ='';
+function normTxt(x){return String(x==null?'':x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'')}
+function prodCodes(p){var out=[];(p.lines||[]).forEach(function(l){var c=String(l.code||firstLine(l.desc)||'').trim();if(c&&out.indexOf(c)<0)out.push(c)});return out.join(', ')}
+function histHay(p){var t=num(p.total);
+  return normTxt([p.number,String(p.custName||'').split(/\s+/).map(function(w){return w.charAt(0)}).join(''),p.custName,p.custAddr,p.custTax,p.po,p.date,fmtDate(p.date,'MDY'),fmtDate(p.date,'DMY'),p.incoterms,p.payment,p.mark,p.fileName,t?t.toFixed(2):'',t?fmtMoney(t,''):''].concat((p.lines||[]).map(function(l){return (l.code||'')+' '+String(l.code||'').replace(/\s+/g,'')+' '+(l.desc||'')})).join(' | '))}
+function renderHist(){
+  var box=$('histTable');if(!box)return;
+  var ps=data.proformas.slice().sort(function(a,b){return String(b.date||'').localeCompare(String(a.date||''))||String(b.number||'').localeCompare(String(a.number||''),undefined,{numeric:true})});
+  var words=normTxt(histQ).split(/\s+/).filter(Boolean),all=ps.length;
+  if(words.length)ps=ps.filter(function(p){var hay=histHay(p);return words.every(function(w){return hay.indexOf(w)>=0})});
+  $('histN').textContent=words.length?(ps.length+' de '+all):(all+(all===1?' proforma':' proformas'));
+  box.textContent='';
+  box.appendChild(table([['Nº'],['Fecha'],['Cliente'],['PO'],['Productos'],['Total','r'],['']],ps.map(function(p){
+    return h('tr',null,[h('td',{text:(p.number||'')+(p.issuedAt?' ✓':'')}),h('td',{text:fmtDate(p.date,p.dateFmt)}),h('td',{text:p.custName||''}),h('td',{text:p.po||''}),h('td',{text:prodCodes(p)}),h('td',{class:'r',text:fmtMoney(num(p.total),p.symbol)}),
       h('td',{class:'act'},[
         h('button',{class:'btn sm',text:'Abrir',on:{click:function(){loadDoc(p,'Abierta la proforma '+p.number+'.')}}}),
         h('button',{class:'btn sm',text:'Duplicar',on:{click:function(){var d=clone(p);d.number=nextNumber();d.date=today();d.po='';d.paid='';if(d.showTerms===undefined){var tp=(data.config&&data.config.tpl)||{};d.showTerms=tp.showTerms===undefined?true:!!tp.showTerms;d.terms=tp.terms||''}loadDoc(d,'Copia de la '+p.number+' con número '+d.number+'.');dirty=true;lsSet('dirty',true);render()}}}),
         delBtn('proformas',p.id,'Proforma '+p.number+' eliminada del historial.')])]);
-  }),'Aún no guardas proformas. Usa Guardar en la pestaña Proforma y aquí quedan para reabrir o duplicar.'));
+  }),words.length?'Ninguna proforma coincide con la búsqueda. Prueba con menos palabras.':'Aún no guardas proformas. Usa Guardar en la pestaña Proforma y aquí quedan para reabrir o duplicar.'));
+}
+function renderLists(){
+  $('nProformas').textContent=data.proformas.length;$('nClientes').textContent=data.clientes.length;$('nProductos').textContent=data.productos.length;
+  var v=$('view-proformas');
+  if(!$('histQ')){v.textContent='';
+    var q=h('input',{id:'histQ',type:'search',placeholder:'Buscar por número, cliente, PO, producto, fecha o importe',autocomplete:'off',spellcheck:'false'});
+    q.addEventListener('input',function(){histQ=q.value;renderHist()});
+    v.appendChild(h('div',{class:'histbar'},[q,h('span',{class:'hint',id:'histN'})]));v.appendChild(h('div',{id:'histTable'}));}
+  if($('histQ').value!==histQ)$('histQ').value=histQ;
+  renderHist();
   v=$('view-clientes');v.textContent='';
   v.appendChild(table([['Razón social'],['Dirección'],['Identificación fiscal'],['']],data.clientes.slice().sort(function(a,b){return String(a.name).localeCompare(String(b.name))}).map(function(c){
     return h('tr',null,[h('td',{text:c.name||''}),h('td',{text:String(c.addr||'').replace(/\n/g,' ')}),h('td',{text:c.tax||''}),
