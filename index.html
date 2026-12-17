@@ -145,6 +145,7 @@ label.chk input{width:auto}
         <label>Anticipo recibido<input id="f-paid" class="num" inputmode="decimal" data-k="paid"></label>
         <label>Compañía que factura<select id="f-company"><option value="naturals">FARBE Naturals</option><option value="munchen">FARBE München</option><option value="ingredial">Ingredial (USA)</option><option value="">Otra (texto en Plantilla)</option></select></label>
         <label>Idioma del documento<select id="f-lang" data-k="lang"><option value="en">Inglés</option><option value="es">Español</option></select></label>
+        <label>Unidad de peso<select id="f-unit"><option value="kg">Kilogramos (kg)</option><option value="lb">Libras (lb)</option><option value="g">Gramos (g)</option><option value="oz">Onzas (oz)</option></select></label>
       </div>
     </fieldset>
 
@@ -228,7 +229,18 @@ function fmtMoney(n,sym){var s=Math.abs(n).toLocaleString('en-US',{minimumFracti
 function fmtNum(n){return Number(n).toLocaleString('en-US',{maximumFractionDigits:3})}
 function fmtDate(iso,fmt){var m=/^(\d{4})-(\d\d)-(\d\d)$/.exec(iso||'');if(!m)return '';return fmt==='DMY'?m[3]+'/'+m[2]+'/'+m[1]:m[2]+'/'+m[3]+'/'+m[1]}
 function addDays(iso,d){var m=/^(\d{4})-(\d\d)-(\d\d)$/.exec(iso||'');if(!m)return '';var t=new Date(Date.UTC(+m[1],+m[2]-1,+m[3]));t.setUTCDate(t.getUTCDate()+d);return t.toISOString().slice(0,10)}
-function packLine(l){var q=num(l.qty),k=num(l.kg);if(!(q>0&&k>0))return '';return fmtNum(q)+' '+(l.pack||'drums')+' x '+fmtNum(k)+' kg = '+fmtNum(q*k)+' kg'}
+var UNITS={kg:1,lb:0.45359237,g:0.001,oz:0.028349523125};
+function unitOf(st){return st&&UNITS[st.unit]?st.unit:'kg'}
+function fmtPrice(n,sym){var s=Math.abs(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:6});return (n<0?'-':'')+(sym||'$')+s}
+function fmtQty(n){var a=Math.abs(Number(n));return Number(n).toLocaleString('en-US',{maximumFractionDigits:a>=10000?2:a>=1000?3:4})}
+function trimNum(n,d){return String(parseFloat(d?n.toFixed(d):n.toPrecision(10)))}
+/* Convierte una partida entre unidades de peso. Con peso por empaque cambia ese peso; sin él, cantidad y precio por unidad. */
+function convLine(l,from,to){
+  var o={qty:l.qty,price:l.price,kg:l.kg};if(from===to||!UNITS[from]||!UNITS[to])return o;var f=UNITS[from]/UNITS[to];
+  if(num(l.kg)>0)o.kg=trimNum(num(l.kg)*f);
+  else{if(String(l.qty==null?'':l.qty).trim()!=='')o.qty=trimNum(num(l.qty)*f);if(String(l.price==null?'':l.price).trim()!=='')o.price=trimNum(num(l.price)/f)}
+  return o}
+function packLine(l,u){u=u||'kg';var q=num(l.qty),k=num(l.kg);if(!(q>0&&k>0))return '';return fmtQty(q)+' '+(l.pack||'drums')+' x '+fmtQty(k)+' '+u+' = '+fmtQty(q*k)+' '+u}
 function calc(st){
   var sub=0,vat=0,kg=0;
   var lines=(st.lines||[]).map(function(l){var net=r2(num(l.qty)*num(l.price)),v=r2(net*num(l.tax)/100);sub+=net;vat+=v;kg+=num(l.qty)*num(l.kg);return {net:net,vat:v}});
@@ -257,8 +269,9 @@ var LABELS={
 };
 function labels(st){
   var L=LABELS[st.lang==='es'?'es':'en'],f=(st.lines&&st.lines[0])||{},kg=f.kg||'',one=String(f.pack||'').replace(/s$/i,'');
-  var unit=L.unit+(kg?(st.lang==='es'?' (por '+kg+' kg, '+(f.pack||'')+')':' (per '+kg+' kg '+one+')'):'');
-  return Object.assign({},L,{unit:unit});
+  var u=unitOf(st),es=st.lang==='es',w=num(kg)>0?fmtQty(num(kg)):kg;
+  var unit=L.unit+(kg?(es?' (por '+w+' '+u+', '+(f.pack||'')+')':' (per '+w+' '+u+' '+one+')'):(u!=='kg'?(es?' (por '+u+')':' (per '+u+')'):''));
+  return Object.assign({},L,{unit:unit,qty:L.qty+(!kg&&u!=='kg'?' ('+u+')':'')});
 }
 /* Devuelve las páginas como listas de trazos en puntos (carta 612 x 792). La vista previa y el PDF dibujan lo mismo. */
 function layout(st,measure){
@@ -290,10 +303,10 @@ function layout(st,measure){
   var heads=[LB.qty,LB.item,LB.desc,LB.unit,taxLabel,LB.taxPct,LB.total].map(function(h,i){return wrap(h,COLS[i+1]-COLS[i]-2,{font:'helv',bold:true})});
   var headH=Math.max(35.4,Math.max.apply(null,heads.map(function(h){return h.length}))*8.905+8);
   var rows=(st.lines||[]).map(function(l,i){
-    var desc=[];nonEmpty(String(l.desc||'').split(/\r?\n/).concat([packLine(l)])).forEach(function(s){wrap(s,COLS[3]-COLS[2]-2).forEach(function(x){desc.push(x)})});
+    var desc=[];nonEmpty(String(l.desc||'').split(/\r?\n/).concat([packLine(l,unitOf(st))])).forEach(function(s){wrap(s,COLS[3]-COLS[2]-2).forEach(function(x){desc.push(x)})});
     var code=l.code?wrap(l.code,COLS[2]-COLS[1]-2):[];
     var n=Math.max(1,desc.length,code.length);
-    return {qty:String(l.qty==null?'':l.qty).trim()===''?'':fmtNum(num(l.qty)),code:code,desc:desc,price:fmtMoney(num(l.price),sym),vat:fmtMoney(c.lines[i].vat,sym),tax:fmtNum(num(l.tax))+'%',total:fmtMoney(c.lines[i].net,sym),h:Math.max(24.4,n*8.706+7),i:i};
+    return {qty:String(l.qty==null?'':l.qty).trim()===''?'':fmtQty(num(l.qty)),code:code,desc:desc,price:fmtPrice(num(l.price),sym),vat:fmtMoney(c.lines[i].vat,sym),tax:fmtNum(num(l.tax))+'%',total:fmtMoney(c.lines[i].net,sym),h:Math.max(24.4,n*8.706+7),i:i};
   });
 
   // Totales y notas
@@ -446,7 +459,7 @@ function render(){
   var c=calc(st);
   $('sumTotal').textContent=fmtMoney(c.balance,st.symbol);
   var n=st.lines.length;
-  $('sumMeta').textContent=(c.paid?'Saldo':'Total')+' · '+n+(n===1?' partida':' partidas')+(c.kg?' · '+fmtNum(c.kg)+' kg':'');
+  $('sumMeta').textContent=(c.paid?'Saldo':'Total')+' · '+n+(n===1?' partida':' partidas')+(c.kg?' · '+fmtQty(c.kg)+' '+unitOf(st):'');
   st.lines.forEach(function(l,i){var e=$('lt-'+i);if(e)e.textContent=fmtMoney(c.lines[i].net,st.symbol);updSave(i)});
   $('chipDirty').hidden=!dirty;
   var bad=(JSON.stringify(st).match(/[^\u0000-ÿ]/g)||[]).filter(function(ch,i,a){return a.indexOf(ch)===i&&ch!=='€'});
@@ -458,7 +471,7 @@ function touch(){dirty=true;lsSet('draft',st);lsSet('dirty',true);refresh()}
 /* ---------- Formulario ---------- */
 function fillForm(){
   document.querySelectorAll('[data-k]').forEach(function(el){var v=st[el.getAttribute('data-k')];el.value=v==null?'':v});
-  syncCompany();$('f-showTerms').checked=!!st.showTerms;$('f-terms').value=st.terms&&st.terms.trim()?st.terms:defTerms(st);
+  syncCompany();$('f-unit').value=unitOf(st);$('f-showTerms').checked=!!st.showTerms;$('f-terms').value=st.terms&&st.terms.trim()?st.terms:defTerms(st);
   renderLines();render();
 }
 document.querySelectorAll('[data-k]').forEach(function(el){
@@ -471,6 +484,19 @@ $('f-showTerms').addEventListener('change',function(){st.showTerms=$('f-showTerm
 $('f-terms').addEventListener('input',function(){var v=$('f-terms').value;st.terms=(v.trim()===TERMS.en.trim()||v.trim()===TERMS.es.trim())?'':v;touch()});
 $('btnResetTerms').addEventListener('click',function(){st.terms='';$('f-terms').value=defTerms(st);touch()});
 $('f-lang').addEventListener('change',function(){if(!(st.terms&&st.terms.trim()))$('f-terms').value=defTerms(st);st.dateFmt=st.lang==='es'?'DMY':'MDY';$('f-dateFmt').value=st.dateFmt;});
+/* Unidad de peso: al cambiarla se convierten cantidades, precios y peso por empaque. El catálogo siempre está en kg. */
+function convertDoc(to){
+  var from=unitOf(st);if(from===to)return;
+  st.lines.forEach(function(l){
+    var o=l._o,same=o&&String(l.qty)===o.cq&&String(l.price)===o.cp&&String(l.kg)===o.ck;
+    if(!same)o={u:from,qty:l.qty,price:l.price,kg:l.kg};
+    var r=convLine(o,o.u,to);l.qty=r.qty;l.price=r.price;l.kg=r.kg;
+    o.cq=String(l.qty);o.cp=String(l.price);o.ck=String(l.kg);l._o=o;
+  });
+  st.unit=to;renderLines();touch();setStatus('Unidad cambiada de '+from+' a '+to+'. Se convirtieron cantidades y precios.');
+}
+function fromCat(l){delete l._o;var u=unitOf(st);if(u==='kg')return;var r=convLine({qty:'',price:l.price,kg:l.kg},'kg',u);l.price=r.price;l.kg=r.kg}
+$('f-unit').addEventListener('change',function(){convertDoc($('f-unit').value)});
 function field(label,i,f,cls,mode){
   var inp=h('input',{id:'l'+i+'-'+f,class:cls||null,inputmode:mode||null});inp.value=st.lines[i][f]==null?'':st.lines[i][f];
   inp.addEventListener('input',function(){st.lines[i][f]=inp.value;touch()});
@@ -486,7 +512,7 @@ function updSave(i){var b=$('l'+i+'-save'),n=$('l'+i+'-new');if(!b)return;var l=
 function codeField(i){
   var inp=h('input',{id:'l'+i+'-code',autocomplete:'off',spellcheck:'false'});inp.value=st.lines[i].code==null?'':st.lines[i].code;
   var box=h('div',{class:'sug',id:'l'+i+'-sug',hidden:''}),found=[];
-  function apply(p){['code','desc','price','tax','pack','kg'].forEach(function(k){st.lines[i][k]=p[k]==null?'':p[k]});renderLines();touch();var q=$('l'+i+'-qty');if(q)q.focus()}
+  function apply(p){['code','desc','price','tax','pack','kg'].forEach(function(k){st.lines[i][k]=p[k]==null?'':p[k]});fromCat(st.lines[i]);renderLines();touch();var q=$('l'+i+'-qty');if(q)q.focus()}
   function show(){
     var q=normCode(inp.value),raw=inp.value.trim().toUpperCase();box.textContent='';found=[];
     if(!q){box.hidden=true;return}
@@ -510,12 +536,12 @@ function renderLines(){
     var pick=h('select',{id:'l'+i+'-pick','aria-label':'Tomar del catálogo'},[h('option',{value:'',text:'Tomar del catálogo…'})]);
     data.productos.forEach(function(p){pick.appendChild(h('option',{value:p.id,text:(p.code||'')+' · '+String(p.desc||'').split('\n')[0]}))});
     pick.addEventListener('change',function(){var p=data.productos.filter(function(x){return x.id===pick.value})[0];if(!p)return;
-      ['code','desc','price','tax','pack','kg'].forEach(function(k){st.lines[i][k]=p[k]==null?'':p[k]});renderLines();touch()});
+      ['code','desc','price','tax','pack','kg'].forEach(function(k){st.lines[i][k]=p[k]==null?'':p[k]});fromCat(st.lines[i]);renderLines();touch()});
     box.appendChild(h('div',{class:'item'},[
       h('div',{class:'item-head'},[h('span',{text:'Partida '+(i+1)}),h('b',{id:'lt-'+i})]),
       h('div',{class:'grid g4'},[field('Cantidad',i,'qty','num','decimal'),codeField(i),field('Precio unitario',i,'price','num','decimal'),field('Impuesto %',i,'tax','num','decimal')]),
       h('label',null,['Descripción',ta]),
-      h('div',{class:'grid g3'},[field('Empaque (plural)',i,'pack'),field('Kg por empaque',i,'kg','num','decimal'),h('label',null,['Catálogo',pick])]),
+      h('div',{class:'grid g3'},[field('Empaque (plural)',i,'pack'),field('Peso por empaque ('+unitOf(st)+')',i,'kg','num','decimal'),h('label',null,['Catálogo',pick])]),
       h('div',{class:'rowact',style:'margin-top:0'},[
         h('button',{class:'btn sm',id:'l'+i+'-save',text:'Guardar producto nuevo',on:{click:function(){saveProducto(i)}}}),
         h('button',{class:'btn sm',text:'Duplicar',on:{click:function(){st.lines.splice(i+1,0,clone(st.lines[i]));renderLines();touch()}}}),
@@ -614,7 +640,7 @@ $('pickCliente').addEventListener('change',function(){
 });
 function saveProducto(i){
   var l=st.lines[i];if(!String(l.code||l.desc||'').trim()){setStatus('La partida necesita código o descripción para entrar al catálogo.');return}
-  var ex=findProd(l);save('productos',ex?ex.id:slug((l.code||'')+' '+firstLine(l.desc)+(l.pack?' '+l.pack:'')),{code:l.code,desc:l.desc,price:l.price,tax:l.tax,pack:l.pack,kg:l.kg},(ex?'Producto actualizado en el catálogo: ':'Producto nuevo guardado en el catálogo: ')+(l.code||l.desc));
+  var ex=findProd(l);save('productos',ex?ex.id:slug((l.code||'')+' '+firstLine(l.desc)+(l.pack?' '+l.pack:'')),(function(){var k=convLine({qty:'',price:l.price,kg:l.kg},unitOf(st),'kg');if(unitOf(st)!=='kg'){if(String(k.price).trim()!=='')k.price=trimNum(num(k.price),4);if(num(k.kg)>0)k.kg=trimNum(num(k.kg),3)}return {code:l.code,desc:l.desc,price:k.price,tax:l.tax,pack:l.pack,kg:k.kg}})(),(ex?'Producto actualizado en el catálogo: ':'Producto nuevo guardado en el catálogo: ')+(l.code||l.desc));
 }
 $('btnSave').addEventListener('click',async function(){
   if(!String(st.number).trim()){setStatus('Falta el número de proforma.');return}
@@ -676,7 +702,7 @@ function renderLists(){
   v=$('view-productos');v.textContent='';
   v.appendChild(table([['Código'],['Descripción'],['Empaque'],['Precio unitario','r'],['Imp. %','r'],['']],data.productos.slice().sort(function(a,b){return String(a.code+a.desc).localeCompare(String(b.code+b.desc))}).map(function(p){
     return h('tr',null,[h('td',{text:p.code||''}),h('td',{text:String(p.desc||'').replace(/\n/g,' ')}),h('td',{text:num(p.kg)?fmtNum(num(p.kg))+' kg / '+(p.pack||''):''}),h('td',{class:'r',text:fmtMoney(num(p.price),'')}),h('td',{class:'r',text:fmtNum(num(p.tax))}),
-      h('td',{class:'act'},[h('button',{class:'btn sm',text:'Agregar a la proforma',on:{click:function(){st.lines.push({qty:'',code:p.code,desc:p.desc,price:p.price,tax:p.tax,pack:p.pack,kg:p.kg});renderLines();touch();showTab('editor')}}}),delBtn('productos',p.id,'Producto eliminado del catálogo.')])]);
+      h('td',{class:'act'},[h('button',{class:'btn sm',text:'Agregar a la proforma',on:{click:function(){var nl={qty:'',code:p.code,desc:p.desc,price:p.price,tax:p.tax,pack:p.pack,kg:p.kg};fromCat(nl);st.lines.push(nl);renderLines();touch();showTab('editor')}}}),delBtn('productos',p.id,'Producto eliminado del catálogo.')])]);
   }),'Catálogo vacío. En cada partida hay un botón Guardar en catálogo.'));
   st.lines.forEach(function(l,i){updSave(i)});
   var sel=$('pickCliente'),cur=sel.value;sel.textContent='';sel.appendChild(h('option',{value:'',text:'Elegir de la lista…'}));
